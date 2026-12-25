@@ -1,0 +1,118 @@
+name: Build AuraDiary Mobile V2 APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Extract uploaded ZIP and prepare project files
+        run: |
+          rm -rf _unzipped
+          mkdir -p _unzipped www
+
+          # Automatically extract any .zip uploaded directly from a phone
+          shopt -s nullglob
+          for z in *.zip; do
+            echo "Found uploaded ZIP: $z — extracting..."
+            if command -v unzip >/dev/null 2>&1; then
+              unzip -oq "$z" -d _unzipped
+            else
+              python3 -m zipfile -e "$z" _unzipped
+            fi
+          done
+
+          # Locate index.html or auradiary.html (unzipped or already in repo)
+          if [ ! -f www/index.html ]; then
+            FOUND_HTML=$(find _unzipped . -maxdepth 4 \( -name "index.html" -o -name "auradiary.html" \) -not -path "./node_modules/*" -not -path "./android/*" -not -path "./.git/*" | head -n 1)
+            if [ -n "$FOUND_HTML" ]; then
+              echo "Using HTML file: $FOUND_HTML"
+              cp "$FOUND_HTML" www/index.html
+            else
+              echo "ERROR: Could not find index.html or auradiary.html (even after checking ZIP files)."
+              ls -la
+              exit 1
+            fi
+          fi
+
+          # Locate or generate package.json
+          if [ ! -f package.json ]; then
+            FOUND_PKG=$(find _unzipped -maxdepth 3 -name "package.json" | head -n 1)
+            if [ -n "$FOUND_PKG" ]; then
+              cp "$FOUND_PKG" package.json
+            else
+              node -e 'const fs=require("fs");fs.writeFileSync("package.json",JSON.stringify({name:"auradiary-mobile",version:"2.0.0",private:true,description:"AuraDiary Personal Diary & Daily Activity Tracker",dependencies:{"@capacitor/core":"^7.0.0","@capacitor/android":"^7.0.0"},devDependencies:{"@capacitor/cli":"^7.0.0"}},null,2)+"\n");'
+            fi
+          fi
+
+          # Locate or generate capacitor.config.json
+          if [ ! -f capacitor.config.json ]; then
+            FOUND_CAP=$(find _unzipped -maxdepth 3 -name "capacitor.config.json" | head -n 1)
+            if [ -n "$FOUND_CAP" ]; then
+              cp "$FOUND_CAP" capacitor.config.json
+            else
+              node -e 'const fs=require("fs");fs.writeFileSync("capacitor.config.json",JSON.stringify({appId:"com.auradiary.mobile",appName:"AuraDiary",webDir:"www",android:{allowMixedContent:true}},null,2)+"\n");'
+            fi
+          fi
+
+          rm -rf _unzipped
+          echo "Prepared project root:"
+          ls -la
+          ls -la www/
+
+      - name: Install Capacitor 7 dependencies
+        run: |
+          npm install --no-audit --no-fund @capacitor/core@7 @capacitor/android@7
+          npm install --no-audit --no-fund -D @capacitor/cli@7
+
+      - name: Add and sync Android project
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "$SDK_DIR" ] && [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK output
+        run: |
+          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload AuraDiary APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: AuraDiary-Mobile-V2-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
